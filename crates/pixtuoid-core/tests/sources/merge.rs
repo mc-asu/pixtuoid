@@ -550,6 +550,7 @@ enum Unkeyed {
     ModelHint,
     Effort,
     Ultracode,
+    HostStatus,
     Cwd,
     Label,
     /// A start supersedes the open turn whatever its key, so starts are
@@ -577,6 +578,7 @@ fn unkeyed(event: &AgentEvent) -> Vec<Unkeyed> {
         .collect(),
         AgentEvent::ModelHint { .. } => vec![Unkeyed::ModelHint],
         AgentEvent::Ultracode { .. } => vec![Unkeyed::Ultracode],
+        AgentEvent::HostStatus { .. } => vec![Unkeyed::HostStatus],
         AgentEvent::Cwd { .. } => vec![Unkeyed::Cwd],
         AgentEvent::Rename { .. } => vec![Unkeyed::Label],
         AgentEvent::TurnStart { .. } => vec![Unkeyed::TurnStart],

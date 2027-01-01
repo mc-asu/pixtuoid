@@ -287,6 +287,10 @@ pub(super) struct Correlation {
     /// ends the child. Kept by id, since the call's start, and its end, can
     /// land before the child's registration and the word itself.
     pub(super) dispatched: HashMap<(AgentId, Arc<str>), AgentId>,
+    /// Agents whose CLI last said they work
+    /// ([`AgentEvent::HostStatus`](crate::AgentEvent::HostStatus)): each shows
+    /// Running between its calls.
+    pub(super) host_working: HashSet<AgentId>,
     last_noted_at: Option<SystemTime>,
     /// When [`Correlation::note_time`] last found that the machine had slept, the process
     /// had been stopped or the clock had been set: no agent's silence counts from
@@ -299,7 +303,7 @@ pub(super) struct Correlation {
 impl Correlation {
     /// Each map's name and size, read off an exhaustive destructure: a map
     /// added to the struct fails to compile here until it is measured.
-    pub(super) fn sizes(&self) -> [(&'static str, usize); 12] {
+    pub(super) fn sizes(&self) -> [(&'static str, usize); 13] {
         let Self {
             lifecycles,
             recent_proof_of_life,
@@ -313,6 +317,7 @@ impl Correlation {
             model_set_by_info,
             parent_links,
             dispatched,
+            host_working,
             last_noted_at: _,
             woke_at: _,
         } = self;
@@ -329,6 +334,7 @@ impl Correlation {
             ("model_set_by_info", model_set_by_info.len()),
             ("parent_links", parent_links.len()),
             ("dispatched", dispatched.len()),
+            ("host_working", host_working.len()),
         ]
     }
 }

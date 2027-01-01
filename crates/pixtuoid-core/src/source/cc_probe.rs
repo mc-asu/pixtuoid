@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::proc_start::{StartPins, pid_start};
 use crate::source::decoder::checked_pid;
+#[cfg(unix)]
+use crate::source::decoder::display_safe;
 use crate::source::jsonl::ProbeSnapshot;
 
 /// One set for every reader of this host's registry, the probe and the focus
@@ -58,6 +60,27 @@ pub(crate) fn pid_for_session(sessions_dir: &Path, session_id: &str) -> Option<i
     }
 }
 
+/// What the registry says of one session: its name and whether it works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionStatus {
+    pub(crate) session_id: String,
+    pub(crate) name: Option<String>,
+    pub(crate) working: Option<bool>,
+}
+
+/// Each session somebody works in, or none where the registry can't be read.
+pub(crate) fn session_statuses(sessions_dir: &Path) -> Vec<SessionStatus> {
+    #[cfg(unix)]
+    {
+        scan(sessions_dir, &PINS).map_or_else(Vec::new, |live| live.statuses())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sessions_dir;
+        Vec::new()
+    }
+}
+
 /// The registry's entries whose process runs.
 #[cfg(unix)]
 struct Registry(Vec<RegistryEntry>);
@@ -79,6 +102,29 @@ impl Registry {
             }
         }
         live
+    }
+
+    /// The sessions [`Self::hosts`] names, one status each: of two processes
+    /// holding one session, it works while either does.
+    fn statuses(&self) -> Vec<SessionStatus> {
+        let mut by_id = std::collections::BTreeMap::<&str, SessionStatus>::new();
+        for entry in &self.0 {
+            if entry.parked_job_id.is_some() || entry.spare {
+                continue;
+            }
+            let seen = by_id
+                .entry(&entry.session_id)
+                .or_insert_with(|| SessionStatus {
+                    session_id: entry.session_id.clone(),
+                    name: None,
+                    working: None,
+                });
+            seen.working = seen.working.max(entry.working);
+            if seen.name.is_none() {
+                seen.name.clone_from(&entry.name);
+            }
+        }
+        by_id.into_values().collect()
     }
 
     /// The process a click on `session_id` walks up from, the largest pid as
@@ -185,6 +231,11 @@ struct RegistryEntry {
     parked_job_id: Option<String>,
     /// `spare`: no conversation has come to this warm worker yet.
     spare: bool,
+    /// `name`: what its user calls the session, or the title it was given.
+    name: Option<String>,
+    /// `status`: whether it works, `None` for one pixtuoid doesn't know
+    /// (`busy` and `idle` recorded from 2.1.358).
+    working: Option<bool>,
 }
 
 /// One registry-file parse outcome — the seam the #247 drift warn keys on.
@@ -231,6 +282,15 @@ fn parse_registry_entry(bytes: &[u8]) -> RegistryParse {
             job_id: text("jobId"),
             parked_job_id: text("parkedJobId"),
             spare: v.get("spare").and_then(serde_json::Value::as_bool) == Some(true),
+            name: text("name")
+                .map(|name| display_safe(name.trim()))
+                .filter(|name| !name.is_empty()),
+            working: match v.get("status").and_then(serde_json::Value::as_str) {
+                // It waits for its user inside a turn, which its hooks show.
+                Some("busy" | "waiting") => Some(true),
+                Some("idle") => Some(false),
+                _ => None,
+            },
         })
     };
     parse().map_or_else(|outcome| outcome, RegistryParse::Entry)
@@ -558,6 +618,43 @@ mod liveness_tests {
                 "{bad}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_named_and_works_as_its_registry_entry_says() {
+        let pid = std::process::id() as i32;
+        let started = pid_start(pid).map_or(0, |start| start.secs) * 1000;
+        let dir = tempfile::tempdir().unwrap();
+        for (id, mut entry) in [
+            (
+                "a",
+                serde_json::json!({"name": " Fix\u{1b} tests ", "status": "busy"}),
+            ),
+            ("b", serde_json::json!({"name": "  ", "status": "idle"})),
+            ("c", serde_json::json!({"name": 7, "status": "new-status"})),
+            ("d", serde_json::json!({"status": "waiting"})),
+            ("e", serde_json::json!({"status": "busy", "spare": true})),
+        ] {
+            entry["pid"] = pid.into();
+            entry["sessionId"] = id.into();
+            entry["startedAt"] = started.into();
+            let path = dir.path().join(format!("{id}.json"));
+            std::fs::write(path, entry.to_string()).unwrap();
+        }
+        let said: Vec<_> = (session_statuses(dir.path()).into_iter())
+            .map(|s| (s.session_id, s.name, s.working))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("a".into(), Some("Fix tests".into()), Some(true)),
+                ("b".into(), None, Some(false)),
+                ("c".into(), None, None),
+                ("d".into(), None, Some(true)),
+            ]
+        );
+        assert!(session_statuses(&dir.path().join("missing")).is_empty());
     }
 
     /// The keys the probe requires, typed as recorded from CC 2.1.353, beside

@@ -404,6 +404,19 @@ pub enum AgentEvent {
         /// `true` once it turns on, `false` once it turns off.
         on: bool,
     },
+    /// What the CLI's own registry of running sessions says of one: the name its
+    /// user sees and whether it works, a turn with no call in flight included.
+    /// Repeated on every look, since a slot can register after the first; the
+    /// reducer updates an EXISTING slot only, and a repeat changes nothing, the
+    /// slot's `last_event_at` included.
+    HostStatus {
+        /// The session's agent.
+        agent_id: AgentId,
+        /// Its name; `None` where the registry gives none.
+        name: Option<String>,
+        /// Whether it works; `None` for a status pixtuoid doesn't know.
+        working: Option<bool>,
+    },
     /// A FRESH-token spend observation from a source's wire — cache READS are
     /// re-served context, not new spend, and are excluded. Each event is that
     /// reading's DELTA; the reducer accumulates onto an EXISTING slot only
@@ -734,6 +747,7 @@ impl AgentEvent {
             AgentEvent::ModelInfo { agent_id, .. } => *agent_id,
             AgentEvent::ModelHint { agent_id, .. } => *agent_id,
             AgentEvent::Ultracode { agent_id, .. } => *agent_id,
+            AgentEvent::HostStatus { agent_id, .. } => *agent_id,
             AgentEvent::Cwd { agent_id, .. } => *agent_id,
             AgentEvent::Usage { agent_id, .. } => *agent_id,
             AgentEvent::Backlog { agent_id, .. } => *agent_id,
@@ -765,6 +779,7 @@ impl AgentEvent {
             | AgentEvent::ModelInfo { .. }
             | AgentEvent::ModelHint { .. }
             | AgentEvent::Ultracode { .. }
+            | AgentEvent::HostStatus { .. }
             | AgentEvent::Cwd { .. }
             | AgentEvent::Usage { .. }
             | AgentEvent::Backlog { .. } => false,
@@ -841,6 +856,7 @@ impl AgentEvent {
             | AgentEvent::ModelInfo { .. }
             | AgentEvent::ModelHint { .. }
             | AgentEvent::Ultracode { .. }
+            | AgentEvent::HostStatus { .. }
             | AgentEvent::Cwd { .. }
             | AgentEvent::Backlog { .. } => (None, None),
         };

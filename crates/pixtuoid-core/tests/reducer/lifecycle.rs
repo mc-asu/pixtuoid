@@ -1391,6 +1391,92 @@ fn a_model_hint_yields_only_to_a_model_info() {
 }
 
 #[test]
+fn a_host_status_names_a_session_and_shows_it_working_between_calls() {
+    let mut scene = SceneState::uniform(4);
+    let mut r = Reducer::new();
+    let id = AgentId::from_parts("claude-code", "ses_h");
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let status = |name: &str, working| AgentEvent::HostStatus {
+        agent_id: id,
+        name: Some(name.into()),
+        working,
+    };
+    r.apply(
+        &mut scene,
+        status("Early", Some(true)),
+        t0,
+        Transport::Jsonl,
+    );
+    assert!(scene.agents.is_empty(), "a status registers nobody");
+
+    start_at(&mut r, &mut scene, id, t0);
+    let heard = scene.agents[&id].last_event_at;
+    let later = t0 + Duration::from_secs(5);
+    r.apply(
+        &mut scene,
+        status("Tests", Some(true)),
+        later,
+        Transport::Jsonl,
+    );
+    assert_eq!(&*scene.agents[&id].label, "Tests");
+    assert_eq!(
+        scene.agents[&id].state,
+        ActivityState::Running { item: None }
+    );
+    assert_eq!(scene.agents[&id].last_event_at, heard, "no liveness");
+
+    let call = Some("toolu_1".to_string());
+    let (started, ended) = (
+        AgentEvent::tool_use_start(id, call.clone(), None),
+        AgentEvent::ToolUseEnd {
+            agent_id: id,
+            tool_use_id: call,
+        },
+    );
+    r.apply(&mut scene, started, later, Transport::Hook);
+    r.apply(
+        &mut scene,
+        status("Tests", Some(false)),
+        later,
+        Transport::Jsonl,
+    );
+    assert!(
+        matches!(
+            scene.agents[&id].state,
+            ActivityState::Running { item: Some(_) }
+        ),
+        "a status ends no call"
+    );
+    r.apply(
+        &mut scene,
+        status("Tests", Some(true)),
+        later,
+        Transport::Jsonl,
+    );
+    r.apply(&mut scene, ended, later, Transport::Hook);
+    assert_eq!(
+        scene.agents[&id].state,
+        ActivityState::Running { item: None },
+        "it thinks between calls"
+    );
+
+    r.apply(&mut scene, status("Renamed", None), later, Transport::Jsonl);
+    assert_eq!(
+        scene.agents[&id].state,
+        ActivityState::Running { item: None },
+        "an unknown status changes nothing"
+    );
+    r.apply(
+        &mut scene,
+        status("Renamed", Some(false)),
+        later,
+        Transport::Jsonl,
+    );
+    assert_eq!(scene.agents[&id].state, ActivityState::Idle);
+    assert_eq!(&*scene.agents[&id].label, "Renamed");
+}
+
+#[test]
 fn ultracode_holds_until_it_turns_off() {
     let mut scene = SceneState::uniform(4);
     let mut r = Reducer::new();

@@ -1028,6 +1028,16 @@ fn correlation_maps_stay_bounded_across_a_long_stream() {
         );
         r.apply(
             &mut scene,
+            AgentEvent::HostStatus {
+                agent_id: a,
+                name: None,
+                working: Some(true),
+            },
+            now,
+            Transport::Jsonl,
+        );
+        r.apply(
+            &mut scene,
             AgentEvent::ProofOfLife { agent_id: a },
             now,
             Transport::Hook,

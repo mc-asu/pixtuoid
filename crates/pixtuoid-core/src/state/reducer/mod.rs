@@ -305,6 +305,9 @@ impl Reducer {
         self.corr
             .caught_up
             .retain(|id| scene.agents.contains_key(id));
+        self.corr
+            .host_working
+            .retain(|id| scene.agents.contains_key(id));
         self.corr.parent_links.retain(|child, parent| {
             scene.agents.contains_key(child) || scene.agents.contains_key(parent)
         });
@@ -532,6 +535,11 @@ impl Reducer {
                     Self::move_slot(slot, &cwd);
                 }
             }
+            AgentEvent::HostStatus {
+                agent_id,
+                name,
+                working,
+            } => self.apply_host_status(scene, agent_id, name.as_deref(), working, now),
             AgentEvent::Ultracode { agent_id, on } => {
                 if let Some(slot) = scene.agents.get_mut(&agent_id) {
                     slot.ultracode = on;
@@ -915,7 +923,8 @@ impl Reducer {
         let id = &slot.agent_id;
         SettleCtx {
             in_flight: self.corr.calls.newest_in_flight(id),
-            turn_shown: brackets_turns(slot) && self.corr.turns.open(id).is_some(),
+            turn_shown: self.corr.host_working.contains(id)
+                || (brackets_turns(slot) && self.corr.turns.open(id).is_some()),
         }
     }
 
@@ -1021,6 +1030,42 @@ impl Reducer {
     fn apply_rename(scene: &mut SceneState, agent_id: AgentId, label: &str, now: SystemTime) {
         if let Some(slot) = scene.agents.get_mut(&agent_id) {
             fsm::rename(slot, label, now);
+        }
+    }
+
+    /// The `HostStatus` arm. It ends no call and answers no request, whose own
+    /// ends do, and writes no liveness, which `ProofOfLife` does: the registry
+    /// repeats itself for as long as the process runs.
+    fn apply_host_status(
+        &mut self,
+        scene: &mut SceneState,
+        agent_id: AgentId,
+        name: Option<&str>,
+        working: Option<bool>,
+        now: SystemTime,
+    ) {
+        let Some(slot) = (scene.agents.get_mut(&agent_id)).filter(|s| s.exiting_at.is_none())
+        else {
+            return;
+        };
+        if let Some(name) = name
+            && *slot.label != *name
+        {
+            slot.label = crate::state::SlotLabel::renamed(name);
+        }
+        match working {
+            Some(true) => {
+                self.corr.host_working.insert(agent_id);
+                fsm::enter_turn(slot, now);
+            }
+            Some(false) => {
+                self.corr.host_working.remove(&agent_id);
+                if slot.state == (ActivityState::Running { item: None }) {
+                    let ctx = self.settle_ctx(slot);
+                    fsm::settle(slot, ctx, now);
+                }
+            }
+            None => {}
         }
     }
 
@@ -1533,6 +1578,7 @@ impl Reducer {
     fn remove_agent_correlation(&mut self, id: &AgentId) {
         self.corr.action_requests.end_life(id);
         self.corr.turns.end_life(*id);
+        self.corr.host_working.remove(id);
         self.corr.calls.end_life(id);
     }
 

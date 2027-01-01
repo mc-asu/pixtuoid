@@ -7,12 +7,38 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 
 use super::{SOURCE_NAME, cc_path_label, claude_config_dir};
+use crate::AgentId;
 use crate::platform::NO_HOME;
 pub use crate::source::cc_probe::live_cc_session_ids;
-use crate::source::cc_probe::{cc_sessions_dir, pid_for_session};
+use crate::source::cc_probe::{cc_sessions_dir, pid_for_session, session_statuses};
 use crate::source::jsonl::JsonlWatcher;
 use crate::source::registry::{FocusProbe, Native, NativeTranscript};
-use crate::source::{Source, TaggedSender};
+use crate::source::{AgentEvent, Source, TaggedSender, Transport};
+
+/// How often the registry's names and statuses are read. No hook says that a
+/// turn started, so this bounds how late one shows.
+const STATUS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Send what the registry says of each session, until nobody listens.
+async fn follow_statuses(sessions_dir: PathBuf, tx: TaggedSender) {
+    let mut ticks = tokio::time::interval(STATUS_INTERVAL);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let dir = sessions_dir.clone();
+        let read = tokio::task::spawn_blocking(move || session_statuses(&dir)).await;
+        for status in read.unwrap_or_default() {
+            let event = AgentEvent::HostStatus {
+                agent_id: AgentId::from_parts(SOURCE_NAME, &status.session_id),
+                name: status.name,
+                working: status.working,
+            };
+            if tx.send((Transport::Jsonl, event)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
 
 /// A pure `~/.claude/projects` transcript watcher: no socket bind, no
 /// presence/pid plumbing. Every source's hooks ride the one socket owned by
@@ -79,12 +105,21 @@ impl Source for ClaudeCodeSource {
     async fn run(self: Box<Self>, tx: TaggedSender) -> Result<()> {
         let mut watcher = JsonlWatcher::new(self.projects_root.clone(), SOURCE_NAME.to_string())
             .context("no transcript row")?;
-        if let Some(sessions_dir) = cc_sessions_dir(&self.projects_root) {
-            watcher = watcher.with_liveness_probe(std::sync::Arc::new(move || {
-                live_cc_session_ids(&sessions_dir)
-            }));
+        let Some(sessions_dir) = cc_sessions_dir(&self.projects_root) else {
+            return watcher.run(tx).await;
+        };
+        let probed = sessions_dir.clone();
+        watcher =
+            watcher.with_liveness_probe(std::sync::Arc::new(move || live_cc_session_ids(&probed)));
+        let statuses = follow_statuses(sessions_dir, tx.clone());
+        tokio::pin!(statuses);
+        let watched = watcher.run(tx);
+        tokio::pin!(watched);
+        // The watcher alone ends the source.
+        tokio::select! {
+            ended = &mut watched => ended,
+            () = &mut statuses => watched.await,
         }
-        watcher.run(tx).await
     }
 }
 
