@@ -82,6 +82,25 @@ impl Nameplate {
         take_span(&whole, cells).to_owned()
     }
 
+    /// It on a badge of two lines, each of `cells`: one line where it fits, else
+    /// broken [between words](break_at), its end cut, and a suffix kept, as
+    /// [`fit`](Self::fit) does.
+    pub(crate) fn wrap(&self, cells: u16) -> (String, Option<String>) {
+        if span(&self.to_string()) <= cells {
+            return (self.to_string(), None);
+        }
+        let (first, rest) = self.label.split_at(break_at(&self.label, cells));
+        let rest = Self {
+            label: rest.trim_start().into(),
+            suffix: self.suffix,
+        };
+        let second = rest.fit(cells);
+        (
+            first.trim_end().to_owned(),
+            (!second.is_empty()).then_some(second),
+        )
+    }
+
     /// It in at most `max` cells, for a list's row: a `…` marks where it is cut,
     /// and a suffix is kept by cutting the label before it.
     pub fn truncate(&self, max: usize) -> String {
@@ -122,6 +141,26 @@ fn take_span(text: &str, budget: u16) -> &str {
         .last()
         .unwrap_or(0);
     &text[..end]
+}
+
+/// Where `label`'s first line of `cells` ends: at the last space it reaches or
+/// after the last hyphen in it, else in the word that overruns it.
+fn break_at(label: &str, cells: u16) -> usize {
+    let full = take_span(label, cells).len();
+    if full == label.len() {
+        return full;
+    }
+    label
+        .char_indices()
+        .filter_map(|(i, c)| match c {
+            ' ' => Some(i),
+            '-' => Some(i + 1),
+            _ => None,
+        })
+        .take_while(|&end| end <= full)
+        .filter(|&end| !label[..end].trim().is_empty())
+        .last()
+        .unwrap_or(full)
 }
 
 /// What `cells` show of a `label` with no suffix. [`Nameplate::fit`] draws it
@@ -220,6 +259,26 @@ mod tests {
             label: label.into(),
             suffix: suffixed.then(|| Suffix::of(id)),
         }
+    }
+
+    #[test]
+    fn a_long_name_breaks_between_words_onto_a_second_line() {
+        for (label, first, second) in [
+            ("short", "short", None),
+            ("exactly ten", "exactly", Some("ten")),
+            ("#43 Draft: new login", "#43 Draft:", Some("new login")),
+            ("one two three four five", "one two", Some("three four")),
+            ("contact-rules", "contact-", Some("rules")),
+            ("unbreakableword", "unbreakabl", Some("eword")),
+            ("ten cells!  more", "ten cells!", Some("more")),
+        ] {
+            let want = (first.to_owned(), second.map(str::to_owned));
+            assert_eq!(plate(label, false).wrap(10), want, "{label}");
+        }
+        let suffix = plate("", true).suffix.expect("a suffix").tail();
+        let (first, second) = plate("one two three four", true).wrap(10);
+        assert_eq!(first, "one two");
+        assert_eq!(second, Some(format!("three{suffix}")), "its suffix stays");
     }
 
     /// Each namesake carries its own suffix after its whole label, whatever

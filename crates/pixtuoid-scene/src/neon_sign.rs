@@ -578,6 +578,7 @@ impl BoardModel {
             align,
             within,
             spans,
+            second: None,
             plate: fill,
             ring: None,
             role,

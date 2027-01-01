@@ -560,6 +560,7 @@ fn badge_at(anchor: crate::layout::Point) -> TextRun {
             "cc",
             crate::sprite::Rgb { r: 9, g: 9, b: 9 },
         )],
+        second: None,
         plate: crate::sprite::Rgb { r: 1, g: 1, b: 1 },
         ring: None,
         role: crate::display::TextRole::Badge(pixtuoid_core::AgentId::from_transcript_path(

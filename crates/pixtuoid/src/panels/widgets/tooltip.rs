@@ -317,12 +317,14 @@ mod tests {
         theme: &pixtuoid_scene::theme::Theme,
     ) -> super::Badge {
         let ink = pixtuoid_scene::badge::badge_ink(agent, theme);
+        let name = pixtuoid_scene::display::TextSpan::new(&*agent.label, ink.name);
         super::Badge {
             agent: agent.agent_id,
             at,
             within: BARE_OFFICE,
             marker: ink.marker,
-            name: pixtuoid_scene::display::TextSpan::new(&*agent.label, ink.name),
+            lines: (name.clone(), None),
+            name,
             plate: theme.ui.tooltip_bg,
         }
     }
@@ -544,6 +546,7 @@ mod tests {
                 ink: theme.ui.neon_brand,
             })
             .collect(),
+            second: None,
             plate: theme.ui.tooltip_bg,
             ring: None,
             role: super::TextRole::Indicator,
@@ -835,6 +838,7 @@ mod tests {
                     "x",
                     theme::NORMAL.ui.tooltip_text,
                 )],
+                second: None,
                 plate: theme::NORMAL.ui.tooltip_bg,
                 ring: None,
                 role,
@@ -872,6 +876,7 @@ mod tests {
                 quip,
                 theme::NORMAL.ui.tooltip_text,
             )],
+            second: None,
             plate: theme::NORMAL.ui.tooltip_bg,
             ring: None,
             role: super::TextRole::Bubble(id),

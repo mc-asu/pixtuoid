@@ -67,9 +67,9 @@ impl PlateInsets {
         self.rim + self.ring_w + self.gap
     }
 
-    /// Its plate's size round a line `cells` wide.
-    const fn plate(self, cells: u16) -> (u16, u16) {
-        (cells + 2 * self.line(), LINE_H + 2 * self.line())
+    /// Its plate's size round text `w` wide and `h` tall.
+    const fn plate(self, (w, h): (u16, u16)) -> (u16, u16) {
+        (w + 2 * self.line(), h + 2 * self.line())
     }
 
     /// Its ring's four sides in `plate`.
@@ -120,10 +120,19 @@ fn centred(centre: ArtPx, top: ArtPx, (w, h): (u16, u16)) -> ArtRect {
     }
 }
 
+/// Art pixels from a badge's line to its [second](TextRun::second).
+pub(crate) const LINE_PITCH: u16 = LINE_H + PLATE_PAD;
+
 /// The size of `run`'s plate round `text`: its ring's insets round the cells, else a plain plate.
 fn plate_size(run: &TextRun, text: &str) -> (u16, u16) {
     match ring_insets(run) {
-        Some(insets) => insets.plate(advance(text).0),
+        Some(insets) => insets.plate(match &run.second {
+            Some(second) => (
+                advance(text).0.max(advance(second.text()).0),
+                LINE_PITCH + LINE_H,
+            ),
+            None => (advance(text).0, LINE_H),
+        }),
         None => (width(text).0.saturating_add(2 * PLATE_PAD), PLATE_H),
     }
 }
@@ -357,9 +366,16 @@ fn push_bubbles(
         })
         .collect();
     order.extend(bubbles.iter().map(|run| {
+        // The bubble clears one line, all a terminal's badge has.
+        let wraps = |b: &&crate::display::Badge| {
+            run.role == TextRole::Bubble(b.agent) && b.run().second.is_some()
+        };
+        let lift = badges.iter().find(wraps).map_or(0, |_| LINE_PITCH);
+        let mut run = run.clone();
+        run.at.y = (run.at.y).saturating_sub(lift.div_ceil(pen.art(1).0));
         (
-            topmost_span(run_rect(run, pen), pen),
-            PieceKind::Text { run: run.clone() },
+            topmost_span(run_rect(&run, pen), pen),
+            PieceKind::Text { run },
         )
     }));
     bubbles

@@ -7,6 +7,7 @@ use crate::sprite::blit::blit_frame_scaled;
 
 use crate::atmosphere::Carpet;
 use crate::cutaway::shade::{Ramp, fill, slab};
+use crate::display::compose::LINE_PITCH;
 #[cfg(test)]
 use crate::display::compose::{art_size, desk_front_h};
 use crate::display::compose::{kept_art, on_plate};
@@ -70,7 +71,8 @@ impl Screen {
 }
 
 /// Paint `run`: its plate, if it is set [on one](on_plate), and its ring, then
-/// its spans end to end from its [line's start](line_start), each icon in
+/// its spans end to end from its [line's start](line_start), its second line
+/// under them, each icon in
 /// `pack`'s art, cut to what of it shows ([`kept_art`]).
 pub(crate) fn paint_run(run: &TextRun, (pack, pen): (&OfficeArt, Pen), buf: &mut RgbBuffer) {
     let (rect, shown) = kept_art(run_rect(run, pen), run.within, pen);
@@ -94,6 +96,10 @@ fn paint_run_whole(
         }
     }
     let (ArtPx(mut x), y) = line_start(run, rect);
+    if let Some(second) = &run.second {
+        let at = (ArtPx(x), ArtPx(y.0 + LINE_PITCH));
+        crate::cutaway::text::paint(pen, buf, at, second.text(), second.ink);
+    }
     for span in &run.spans {
         let at = (ArtPx(x), y);
         match &span.content {

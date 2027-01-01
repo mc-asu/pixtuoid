@@ -71,6 +71,13 @@ pub(crate) fn badge_text(name: &Nameplate) -> String {
     name.fit(name_cells())
 }
 
+/// `name`'s lines on a badge drawn in pixels, whose plate can grow past the one
+/// row a terminal has over a head: [wrapped](Nameplate::wrap) to its
+/// [`name_cells`].
+pub(crate) fn badge_lines(name: &Nameplate) -> (String, Option<String>) {
+    name.wrap(name_cells())
+}
+
 /// The plate a badge drawn in pixels sits on, so its text keeps one contrast
 /// whatever the room behind it
 /// (`every_badge_ink_reads_on_its_plate_in_every_theme`).

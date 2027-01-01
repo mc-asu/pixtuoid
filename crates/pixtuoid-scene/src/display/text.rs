@@ -215,6 +215,8 @@ pub struct TextRun {
     pub within: Bounds,
     /// Its spans, in reading order.
     pub spans: Vec<TextSpan>,
+    /// A badge's second line, under its spans, where its name needs one.
+    pub second: Option<TextSpan>,
     /// The fill behind it. A wall board's line has the sign's color as the
     /// frame draws it, since a terminal painter puts no image under a cell of
     /// text.
@@ -282,8 +284,10 @@ pub struct Badge {
     pub within: Bounds,
     /// The marker's ink.
     pub marker: Rgb,
-    /// The name, in its ink.
+    /// The name, in its ink, on a terminal's one line.
     pub name: TextSpan,
+    /// The name's lines on a pixel painter's plate.
+    pub lines: (TextSpan, Option<TextSpan>),
     /// The fill behind it.
     pub plate: Rgb,
 }
@@ -298,12 +302,17 @@ impl Badge {
     ) -> Self {
         let name = namesakes.nameplate(agent);
         let ink = crate::badge::badge_ink(agent, theme);
+        let (first, second) = crate::badge::badge_lines(&name);
         Self {
             agent: agent.agent_id,
             at: anchor,
             within,
             marker: ink.marker,
             name: TextSpan::new(crate::badge::badge_text(&name), ink.name),
+            lines: (
+                TextSpan::new(first, ink.name),
+                second.map(|second| TextSpan::new(second, ink.name)),
+            ),
             plate: crate::badge::badge_plate_colour(theme),
         }
     }
@@ -316,7 +325,8 @@ impl Badge {
             below: 0,
             align: Align::Over,
             within: self.within,
-            spans: vec![self.name.clone()],
+            spans: vec![self.lines.0.clone()],
+            second: self.lines.1.clone(),
             plate: self.plate,
             ring: Some(self.marker),
             role: TextRole::Badge(self.agent),
@@ -445,6 +455,7 @@ impl TextRun {
                     content,
                 })
                 .collect(),
+            second: None,
             plate,
             ring: None,
             role: TextRole::Indicator,
@@ -480,6 +491,7 @@ impl TextRun {
             align: Align::Over,
             within,
             spans: vec![TextSpan::new(bubble.text, theme.ui.tooltip_text)],
+            second: None,
             plate: theme.ui.tooltip_bg,
             ring: None,
             role: TextRole::Bubble(bubble.speaker),

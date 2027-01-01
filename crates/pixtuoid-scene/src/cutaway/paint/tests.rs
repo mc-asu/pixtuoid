@@ -349,6 +349,7 @@ fn a_runs_spans_step_on_one_grid_on_a_plate_or_off_one() {
             align,
             within: crate::layout::BARE_OFFICE,
             spans: vec![TextSpan::new(first, a), TextSpan::new(second, b)],
+            second: None,
             plate,
             ring: None,
             role,
