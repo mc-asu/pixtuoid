@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use super::proc_start::{StartPins, pid_start};
-use crate::source::decoder::checked_pid;
-#[cfg(unix)]
-use crate::source::decoder::display_safe;
+use crate::source::decoder::{checked_pid, display_safe};
 use crate::source::jsonl::ProbeSnapshot;
 
 /// One set for every reader of this host's registry, the probe and the focus
@@ -66,17 +64,110 @@ pub(crate) struct SessionStatus {
     pub(crate) session_id: String,
     pub(crate) name: Option<String>,
     pub(crate) working: Option<bool>,
+    /// What it waits on its user for, where the desktop app notes it or its
+    /// folder's [job](crate::source::factory) does.
+    pub(crate) asks: Option<String>,
+}
+
+/// The notes the Claude desktop app keeps of its sessions, one file each, which
+/// say what a finished turn waits on its user for. Their names and keys are
+/// undocumented (recorded from 2.1.358's app), so anything unexpected in one
+/// says nothing.
+#[derive(Debug, Default)]
+pub(crate) struct DesktopNotes {
+    /// `<account>/<organization>/<host session>.json` lie under it.
+    root: Option<PathBuf>,
+    /// Each note read, as of its last write: a session's is some 50 KiB, and is
+    /// asked for every second.
+    read: std::collections::HashMap<PathBuf, (std::time::SystemTime, Option<String>)>,
+}
+
+/// Bounds one note's read.
+const MAX_DESKTOP_NOTE_BYTES: u64 = 4 * 1024 * 1024;
+
+impl DesktopNotes {
+    /// The app's own, where pixtuoid knows its folder: on macOS.
+    pub(crate) fn of_this_host() -> Self {
+        let home = cfg!(target_os = "macos").then(crate::platform::user_home_opt);
+        Self {
+            root: home.flatten().map(|home| {
+                home.join("Library/Application Support/Claude")
+                    .join("claude-code-sessions")
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// What `host_session` asks its user.
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "the registry is read on Unix alone")
+    )]
+    fn asks(&mut self, host_session: &str) -> Option<String> {
+        let id = host_session.strip_prefix("local_")?;
+        // It names a file, so it may hold nothing a path reads as structure.
+        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let folders = |dir: &Path| {
+            let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.map(|e| e.path()).collect::<Vec<_>>()
+        };
+        let (path, written) = folders(self.root.as_deref()?)
+            .iter()
+            .flat_map(|account| folders(account))
+            .map(|organization| organization.join(format!("{host_session}.json")))
+            .find_map(|path| {
+                let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+                Some((path, written))
+            })?;
+        if let Some((as_of, asks)) = self.read.get(&path)
+            && *as_of == written
+        {
+            return asks.clone();
+        }
+        let asks = crate::source::read_bounded_bytes(&path, MAX_DESKTOP_NOTE_BYTES)
+            .ok()
+            .and_then(|bytes| note_asks(&bytes));
+        self.read.insert(path, (written, asks.clone()));
+        asks
+    }
+}
+
+/// What the note `bytes` says its session asks: the question its last answer
+/// ends on, else the step the app's summary of it leaves to the user. One
+/// written of an older answer is over.
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "the registry is read on Unix alone")
+)]
+fn note_asks(bytes: &[u8]) -> Option<String> {
+    let note = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let last = note.get("lastAssistantUuid")?.as_str()?;
+    [
+        ("answerBox", "afterUuid", "ask"),
+        ("postTurnSummary", "summarizes_uuid", "needs_action"),
+    ]
+    .into_iter()
+    .find_map(|(part, of, asks)| {
+        let part = note.get(part)?;
+        let asks = part.get(asks)?.as_str()?.trim();
+        (part.get(of)?.as_str()? == last && !asks.is_empty()).then(|| display_safe(asks))
+    })
 }
 
 /// Each session somebody works in, or none where the registry can't be read.
-pub(crate) fn session_statuses(sessions_dir: &Path) -> Vec<SessionStatus> {
+pub(crate) fn session_statuses(
+    sessions_dir: &Path,
+    notes: &mut DesktopNotes,
+) -> Vec<SessionStatus> {
     #[cfg(unix)]
     {
-        scan(sessions_dir, &PINS).map_or_else(Vec::new, |live| live.statuses())
+        scan(sessions_dir, &PINS).map_or_else(Vec::new, |live| live.statuses(notes))
     }
     #[cfg(not(unix))]
     {
-        let _ = sessions_dir;
+        let _ = (sessions_dir, notes);
         Vec::new()
     }
 }
@@ -106,7 +197,7 @@ impl Registry {
 
     /// The sessions [`Self::hosts`] names, one status each: of two processes
     /// holding one session, it works while either does.
-    fn statuses(&self) -> Vec<SessionStatus> {
+    fn statuses(&self, notes: &mut DesktopNotes) -> Vec<SessionStatus> {
         let mut by_id = std::collections::BTreeMap::<&str, SessionStatus>::new();
         for entry in &self.0 {
             if entry.parked_job_id.is_some() || entry.spare {
@@ -118,13 +209,24 @@ impl Registry {
                     session_id: entry.session_id.clone(),
                     name: None,
                     working: None,
+                    asks: None,
                 });
             seen.working = seen.working.max(entry.working);
             if seen.name.is_none() {
-                seen.name.clone_from(&entry.name);
+                seen.name = entry.name.as_deref().map(str::to_owned);
+            }
+            if seen.asks.is_none() {
+                let noted = entry.host_session.as_deref().and_then(|s| notes.asks(s));
+                let job = || crate::source::factory::asks(Path::new(entry.cwd.as_deref()?));
+                seen.asks = noted.or_else(job);
             }
         }
-        by_id.into_values().collect()
+        // Its turn's own requests show while it works.
+        let settled = |mut s: SessionStatus| {
+            s.asks = s.asks.filter(|_| s.working == Some(false));
+            s
+        };
+        by_id.into_values().map(settled).collect()
     }
 
     /// The process a click on `session_id` walks up from, the largest pid as
@@ -224,15 +326,19 @@ struct RegistryEntry {
     /// long after its own start ([`StartPins::admits`]).
     started_at_ms: u64,
     /// `jobId`: this process runs the session as a background job.
-    job_id: Option<String>,
+    job_id: Option<Box<str>>,
     /// `parkedJobId`: the job this process moved its conversation to, under a new
     /// session id. `Esc` back to the conversation doesn't clear it (recorded from
     /// 2.1.353).
-    parked_job_id: Option<String>,
+    parked_job_id: Option<Box<str>>,
     /// `spare`: no conversation has come to this warm worker yet.
     spare: bool,
     /// `name`: what its user calls the session, or the title it was given.
-    name: Option<String>,
+    name: Option<Box<str>>,
+    /// `cwd`: the folder it works in.
+    cwd: Option<Box<str>>,
+    /// `hostSessionId`: what the desktop app calls it.
+    host_session: Option<Box<str>>,
     /// `status`: whether it works, `None` for one pixtuoid doesn't know
     /// (`busy` and `idle` recorded from 2.1.358).
     working: Option<bool>,
@@ -274,7 +380,7 @@ fn parse_registry_entry(bytes: &[u8]) -> RegistryParse {
             return Err(RegistryParse::Skip);
         }
         let started_at_ms = consumed(&v, "startedAt", serde_json::Value::as_u64)?;
-        let text = |key| Some(v.get(key)?.as_str()?.to_string());
+        let text = |key| Some(Box::<str>::from(v.get(key)?.as_str()?));
         Ok(RegistryEntry {
             pid,
             session_id: session_id.to_string(),
@@ -284,7 +390,10 @@ fn parse_registry_entry(bytes: &[u8]) -> RegistryParse {
             spare: v.get("spare").and_then(serde_json::Value::as_bool) == Some(true),
             name: text("name")
                 .map(|name| display_safe(name.trim()))
-                .filter(|name| !name.is_empty()),
+                .filter(|name| !name.is_empty())
+                .map(String::into_boxed_str),
+            cwd: text("cwd"),
+            host_session: text("hostSessionId"),
             working: match v.get("status").and_then(serde_json::Value::as_str) {
                 // It waits for its user inside a turn, which its hooks show.
                 Some("busy" | "waiting") => Some(true),
@@ -642,7 +751,7 @@ mod liveness_tests {
             let path = dir.path().join(format!("{id}.json"));
             std::fs::write(path, entry.to_string()).unwrap();
         }
-        let said: Vec<_> = (session_statuses(dir.path()).into_iter())
+        let said: Vec<_> = (session_statuses(dir.path(), &mut DesktopNotes::default()).into_iter())
             .map(|s| (s.session_id, s.name, s.working))
             .collect();
         assert_eq!(
@@ -654,7 +763,60 @@ mod liveness_tests {
                 ("d".into(), None, Some(true)),
             ]
         );
-        assert!(session_statuses(&dir.path().join("missing")).is_empty());
+        let missing = dir.path().join("missing");
+        assert!(session_statuses(&missing, &mut DesktopNotes::default()).is_empty());
+    }
+
+    #[test]
+    fn a_note_says_what_its_last_answer_waits_for() {
+        let note = |ask: serde_json::Value, needs: serde_json::Value| {
+            let note = serde_json::json!({
+                "lastAssistantUuid": "u2", "answerBox": ask, "postTurnSummary": needs,
+            });
+            note_asks(note.to_string().as_bytes())
+        };
+        let ask = |of: &str| serde_json::json!({"afterUuid": of, "ask": "Commit it?"});
+        let needs =
+            |of: &str, what: &str| serde_json::json!({"summarizes_uuid": of, "needs_action": what});
+        let none = serde_json::Value::Null;
+        assert_eq!(note(ask("u2"), none.clone()).as_deref(), Some("Commit it?"));
+        assert_eq!(
+            note(ask("u1"), needs("u2", "Say yes or no")).as_deref(),
+            Some("Say yes or no")
+        );
+        assert_eq!(note(ask("u1"), needs("u1", "Say yes")), None, "answered");
+        assert_eq!(note(none.clone(), needs("u2", " ")), None);
+        assert_eq!(note(none.clone(), none), None);
+        assert_eq!(note_asks(b"not json"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_is_found_by_its_session_and_read_again_once_written() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("account/organization");
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |ask: &str, secs: u64| {
+            let path = folder.join("local_a-1.json");
+            let note = serde_json::json!({
+                "lastAssistantUuid": "u", "answerBox": {"afterUuid": "u", "ask": ask},
+            });
+            std::fs::write(&path, note.to_string()).unwrap();
+            let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let mut notes = DesktopNotes {
+            root: Some(root.path().to_owned()),
+            ..DesktopNotes::default()
+        };
+        write("first", 1);
+        assert_eq!(notes.asks("local_a-1").as_deref(), Some("first"));
+        write("second", 2);
+        assert_eq!(notes.asks("local_a-1").as_deref(), Some("second"));
+        for other in ["local_b", "a-1", "local_../organization/local_a-1"] {
+            assert_eq!(notes.asks(other), None, "{other}");
+        }
     }
 
     /// The keys the probe requires, typed as recorded from CC 2.1.353, beside

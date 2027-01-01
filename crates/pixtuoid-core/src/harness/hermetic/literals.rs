@@ -117,6 +117,10 @@ const OWNERS: &[(&str, Owner)] = &[
     ("jsonl/health.rs", Owner::Nobody(PATH_AXIS)),
     ("jsonl/liveness.rs", Owner::Nobody(PATH_AXIS)),
     ("jsonl/walk.rs", Owner::Nobody(PATH_AXIS)),
+    (
+        "factory.rs",
+        Owner::Nobody("a plugin's files in the user's repo"),
+    ),
     ("drift.rs", Owner::Nobody("the breadcrumb's own log fields")),
     ("hook/mod.rs", Owner::Nobody(OUR_SHIM)),
     ("hook/router.rs", Owner::Nobody(OUR_SHIM)),
@@ -943,6 +947,12 @@ mod tests {
             "cc_probe.rs",
             "parse_registry_entry",
             "CC's session registry file, which no capture records",
+        ),
+        item("cc_probe.rs", "asks", PATH_AXIS),
+        item(
+            "cc_probe.rs",
+            "note_asks",
+            "the desktop app's own session file, which no capture records",
         ),
         item("claude_code.rs", "WORKFLOW_JOURNAL", PATH_AXIS),
         item("claude_code.rs", "HOME_ENV", PATH_AXIS),

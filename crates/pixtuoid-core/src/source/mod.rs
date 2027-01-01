@@ -416,6 +416,8 @@ pub enum AgentEvent {
         name: Option<String>,
         /// Whether it works; `None` for a status pixtuoid doesn't know.
         working: Option<bool>,
+        /// What it waits on its user for, its turn over, as its host app notes it.
+        asks: Option<String>,
     },
     /// A FRESH-token spend observation from a source's wire — cache READS are
     /// re-served context, not new spend, and are excluded. Each event is that
@@ -918,6 +920,8 @@ pub mod antigravity;
 // runtime half in a `source/<cli>/native.rs` sub-module.
 #[cfg(feature = "native")]
 pub(crate) mod cc_probe;
+#[cfg(all(feature = "native", unix))]
+mod factory;
 
 /// Read a regular file's first `cap` bytes, fewer only where it ends: the one
 /// spelling for every capped read of a file's start in `source/`. Probes re-read

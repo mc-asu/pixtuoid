@@ -10,7 +10,7 @@ use super::{SOURCE_NAME, cc_path_label, claude_config_dir};
 use crate::AgentId;
 use crate::platform::NO_HOME;
 pub use crate::source::cc_probe::live_cc_session_ids;
-use crate::source::cc_probe::{cc_sessions_dir, pid_for_session, session_statuses};
+use crate::source::cc_probe::{DesktopNotes, cc_sessions_dir, pid_for_session, session_statuses};
 use crate::source::jsonl::JsonlWatcher;
 use crate::source::registry::{FocusProbe, Native, NativeTranscript};
 use crate::source::{AgentEvent, Source, TaggedSender, Transport};
@@ -21,17 +21,27 @@ const STATUS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Send what the registry says of each session, until nobody listens.
 async fn follow_statuses(sessions_dir: PathBuf, tx: TaggedSender) {
+    let mut notes = DesktopNotes::of_this_host();
     let mut ticks = tokio::time::interval(STATUS_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
         let dir = sessions_dir.clone();
-        let read = tokio::task::spawn_blocking(move || session_statuses(&dir)).await;
-        for status in read.unwrap_or_default() {
+        let read = tokio::task::spawn_blocking(move || {
+            let statuses = session_statuses(&dir, &mut notes);
+            (statuses, notes)
+        });
+        // A panicked read lost its notes, and has logged why.
+        let Ok((statuses, kept)) = read.await else {
+            return;
+        };
+        notes = kept;
+        for status in statuses {
             let event = AgentEvent::HostStatus {
                 agent_id: AgentId::from_parts(SOURCE_NAME, &status.session_id),
                 name: status.name,
                 working: status.working,
+                asks: status.asks,
             };
             if tx.send((Transport::Jsonl, event)).await.is_err() {
                 return;

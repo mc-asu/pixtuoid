@@ -1400,6 +1400,7 @@ fn a_host_status_names_a_session_and_shows_it_working_between_calls() {
         agent_id: id,
         name: Some(name.into()),
         working,
+        asks: None,
     };
     r.apply(
         &mut scene,
@@ -1474,6 +1475,52 @@ fn a_host_status_names_a_session_and_shows_it_working_between_calls() {
     );
     assert_eq!(scene.agents[&id].state, ActivityState::Idle);
     assert_eq!(&*scene.agents[&id].label, "Renamed");
+}
+
+#[test]
+fn a_host_status_shows_what_a_finished_turn_waits_for_until_it_is_answered() {
+    let mut scene = SceneState::uniform(4);
+    let mut r = Reducer::new();
+    let id = AgentId::from_parts("claude-code", "ses_w");
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let status = |working, asks: Option<&str>| AgentEvent::HostStatus {
+        agent_id: id,
+        name: None,
+        working: Some(working),
+        asks: asks.map(str::to_owned),
+    };
+    let waits = |reason: Option<&str>| ActivityState::RequiresAction {
+        reason: reason.map(Into::into),
+    };
+    start_at(&mut r, &mut scene, id, t0);
+    for second in 0..3 {
+        let at = t0 + Duration::from_secs(second);
+        r.apply(
+            &mut scene,
+            status(false, Some("Commit?")),
+            at,
+            Transport::Jsonl,
+        );
+        assert_eq!(scene.agents[&id].state, waits(Some("Commit?")));
+        assert_eq!(scene.agents[&id].state_started_at, t0, "one wait");
+    }
+    r.apply(&mut scene, status(true, None), t0, Transport::Jsonl);
+    assert_eq!(
+        scene.agents[&id].state,
+        ActivityState::Running { item: None },
+        "an answer starts a turn"
+    );
+
+    let request = AgentEvent::user_action_request(id, Some("Run it?".into()), Default::default());
+    r.apply(&mut scene, request, t0, Transport::Hook);
+    for (working, asks) in [(true, None), (false, Some("Commit?")), (false, None)] {
+        r.apply(&mut scene, status(working, asks), t0, Transport::Jsonl);
+        assert_eq!(
+            scene.agents[&id].state,
+            waits(Some("Run it?")),
+            "a request in its turn keeps its own end"
+        );
+    }
 }
 
 #[test]

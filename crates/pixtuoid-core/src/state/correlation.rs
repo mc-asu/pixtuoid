@@ -291,6 +291,10 @@ pub(super) struct Correlation {
     /// ([`AgentEvent::HostStatus`](crate::AgentEvent::HostStatus)): each shows
     /// Running between its calls.
     pub(super) host_working: HashSet<AgentId>,
+    /// What each agent's host app last said it waits on its user for, its turn
+    /// over: it shows RequiresAction until the host says otherwise, since no
+    /// event of its own answers that.
+    pub(super) host_asks: HashMap<AgentId, std::sync::Arc<str>>,
     last_noted_at: Option<SystemTime>,
     /// When [`Correlation::note_time`] last found that the machine had slept, the process
     /// had been stopped or the clock had been set: no agent's silence counts from
@@ -303,7 +307,7 @@ pub(super) struct Correlation {
 impl Correlation {
     /// Each map's name and size, read off an exhaustive destructure: a map
     /// added to the struct fails to compile here until it is measured.
-    pub(super) fn sizes(&self) -> [(&'static str, usize); 13] {
+    pub(super) fn sizes(&self) -> [(&'static str, usize); 14] {
         let Self {
             lifecycles,
             recent_proof_of_life,
@@ -318,6 +322,7 @@ impl Correlation {
             parent_links,
             dispatched,
             host_working,
+            host_asks,
             last_noted_at: _,
             woke_at: _,
         } = self;
@@ -335,6 +340,7 @@ impl Correlation {
             ("parent_links", parent_links.len()),
             ("dispatched", dispatched.len()),
             ("host_working", host_working.len()),
+            ("host_asks", host_asks.len()),
         ]
     }
 }

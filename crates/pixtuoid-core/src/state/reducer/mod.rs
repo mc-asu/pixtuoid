@@ -308,6 +308,9 @@ impl Reducer {
         self.corr
             .host_working
             .retain(|id| scene.agents.contains_key(id));
+        self.corr
+            .host_asks
+            .retain(|id, _| scene.agents.contains_key(id));
         self.corr.parent_links.retain(|child, parent| {
             scene.agents.contains_key(child) || scene.agents.contains_key(parent)
         });
@@ -349,7 +352,8 @@ impl Reducer {
         self.fold(scene, event, now, from);
         // The event can answer the newest request and leave an older one.
         if let Some(slot) = scene.agents.get_mut(&id) {
-            fsm::reword_wait(slot, self.corr.action_requests.reason(&id));
+            let asks = || self.corr.host_asks.get(&id).cloned();
+            fsm::reword_wait(slot, self.corr.action_requests.reason(&id).or_else(asks));
         }
     }
 
@@ -539,7 +543,11 @@ impl Reducer {
                 agent_id,
                 name,
                 working,
-            } => self.apply_host_status(scene, agent_id, name.as_deref(), working, now),
+                asks,
+            } => {
+                self.apply_host_status(scene, agent_id, (name.as_deref(), working), now);
+                self.apply_host_ask(scene, agent_id, asks, now);
+            }
             AgentEvent::Ultracode { agent_id, on } => {
                 if let Some(slot) = scene.agents.get_mut(&agent_id) {
                     slot.ultracode = on;
@@ -1040,8 +1048,7 @@ impl Reducer {
         &mut self,
         scene: &mut SceneState,
         agent_id: AgentId,
-        name: Option<&str>,
-        working: Option<bool>,
+        (name, working): (Option<&str>, Option<bool>),
         now: SystemTime,
     ) {
         let Some(slot) = (scene.agents.get_mut(&agent_id)).filter(|s| s.exiting_at.is_none())
@@ -1066,6 +1073,34 @@ impl Reducer {
                 }
             }
             None => {}
+        }
+    }
+
+    /// What a `HostStatus` says the agent `asks` its user once its turn is over:
+    /// an Idle slot waits for as long as the host says so. A request raised in a
+    /// turn keeps its own end.
+    fn apply_host_ask(
+        &mut self,
+        scene: &mut SceneState,
+        agent_id: AgentId,
+        asks: Option<String>,
+        now: SystemTime,
+    ) {
+        let Some(slot) = (scene.agents.get_mut(&agent_id)).filter(|s| s.exiting_at.is_none())
+        else {
+            return;
+        };
+        if let Some(asks) = asks {
+            if slot.state == ActivityState::Idle {
+                fsm::enter_requires_action(slot, None, now);
+            }
+            self.corr.host_asks.insert(agent_id, asks.into());
+        } else if self.corr.host_asks.remove(&agent_id).is_some()
+            && requires_action(slot)
+            && !self.corr.action_requests.contains(&agent_id)
+        {
+            let ctx = self.settle_ctx(slot);
+            fsm::settle(slot, ctx, now);
         }
     }
 
@@ -1579,6 +1614,7 @@ impl Reducer {
         self.corr.action_requests.end_life(id);
         self.corr.turns.end_life(*id);
         self.corr.host_working.remove(id);
+        self.corr.host_asks.remove(id);
         self.corr.calls.end_life(id);
     }
 

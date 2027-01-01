@@ -1032,6 +1032,7 @@ fn correlation_maps_stay_bounded_across_a_long_stream() {
                 agent_id: a,
                 name: None,
                 working: Some(true),
+                asks: Some("which one?".into()),
             },
             now,
             Transport::Jsonl,
